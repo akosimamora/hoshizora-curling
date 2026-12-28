@@ -225,7 +225,13 @@ function planAI() {
       add(ang + off, base * w, off === 0 ? 0.4 : 1, 'takeout');
   }
   let best = null, bestV = -1e9;
-  const shuffled = cands.sort(() => Math.random() - 0.5).slice(0, Math.max(diff.cands, 20));
+  // Fisher–Yates (a random sort comparator is biased), then judge only as
+  // many candidates as this difficulty allows — Rookie really is shallower.
+  for (let i = cands.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [cands[i], cands[j]] = [cands[j], cands[i]];
+  }
+  const shuffled = cands.slice(0, diff.cands);
   for (const c of shuffled) {
     const sim = simulateShot(G.stones, { team, angle: c.angle, power: c.power, spin: c.spin });
     let v = positionValue(sim.stones, team);
@@ -435,9 +441,14 @@ function drawAimPreview() {
   ctx.beginPath(); ctx.arc(sx(sim.stone.x), sy(sim.stone.y), STONE_R * SCALE * 1.9, 0, 6.29); ctx.stroke();
   ctx.setLineDash([]);
   const d = Math.hypot(sim.stone.x, sim.stone.y);
-  text(sim.stone.removed ? 'THROUGH THE HOUSE!' : d < 0.3 ? '🎯 BUTTON WEIGHT' :
+  // A stone that stops short of the hog line (and hits nothing) is removed,
+  // so warn about that instead of calling it a guard.
+  const shortOfHog = !sim.stone.removed && sim.stone.x + STONE_R < HOG_LINE_X;
+  text(sim.stone.removed ? 'THROUGH THE HOUSE!' :
+       shortOfHog ? '⚠ SHORT OF HOG LINE — removed!' :
+       d < 0.3 ? '🎯 BUTTON WEIGHT' :
        d <= HOUSE_R ? `stops ${d.toFixed(2)} m from tee` : 'guard weight',
-       sx(sim.stone.x), sy(sim.stone.y) - 34, 16, '#7a4d00');
+       sx(sim.stone.x), sy(sim.stone.y) - 34, 16, shortOfHog ? '#c21847' : '#7a4d00');
   // Delivering stone at the hack + skip pointing the broom.
   drawStone({ team: 0, x: HACK_X, y: 0, angle: G.time * 0.4 });
   drawCurler(sx(HACK_X) + 34, OY - 112, 0, 0.95, false, false, 'Yuna');
@@ -651,13 +662,12 @@ function update(dt) {
 
   if (G.state === 'sliding') {
     const info = G.shotInfo; info.t += dt;
-    // AI sweeping: sweep when its stone looks light, ease off when heavy.
+    // AI sweeping: work the ice while the stone is still travelling toward
+    // the house, ease off once it is close or nearly stopped. (No per-frame
+    // simulation here — that cost a full shot sim every frame for nothing,
+    // and a random per-frame toggle made the friction flicker.)
     if (G.active && G.active.team === 1) {
-      const sim = simulateShot(G.stones.filter(s => s !== G.active),
-        { team: 1, angle: Math.atan2(G.active.vy, G.active.vx), power: speed(G.active), spin: G.active.spin });
-      G.aiSweeping = sim.stone.x < -0.6 && speed(G.active) > 0.5;
-      // (simulate from current spot is approximate; good enough for theatre)
-      G.aiSweeping = speed(G.active) > 0.6 && G.active.x < -2 && Math.random() < 0.85;
+      G.aiSweeping = speed(G.active) > 0.6 && G.active.x < -2;
     }
     const sweeping = G.active && G.active.team === 0 ? G.sweeping : G.aiSweeping;
     if (sweeping) { info.sweptTime += dt; if (Math.random() < dt * 7) A.swish(); }
