@@ -5,7 +5,8 @@
 // and sounds; no assets and no network requests.
 import { HACK_X, STONE_R, HOUSE_R, RINGS, SHEET_HALF_W, HOG_LINE_X, BACK_LINE_X,
          makeStone, stepStones, anyMoving, simulateShot, drawWeight, scoreEnd,
-         shotStone, speed } from './physics.js';
+         shotStone, speed, inFreeGuardZone } from './physics.js';
+import { DIFFS, planAIShot, aiSweepingFor } from './ai.js';
 import * as A from './audio.js';
 
 const cv = document.getElementById('game');
@@ -20,12 +21,6 @@ const TEAMS = [
   { name: 'SAKURA', skip: 'Yuna', color: '#ff4d7e', dark: '#c21847', hair: '#ff8fab', jacket: '#ff5c8a' },
   { name: 'AURORA', skip: 'Sera', color: '#19c2b8', dark: '#0a7d78', hair: '#7fe7dc', jacket: '#128f96' },
 ];
-const DIFFS = [
-  { name: 'Rookie', aimErr: 0.010, powErr: 0.16, cands: 14 },
-  { name: 'Club', aimErr: 0.005, powErr: 0.085, cands: 34 },
-  { name: 'Champion', aimErr: 0.0022, powErr: 0.04, cands: 70 },
-];
-
 const G = {
   state: 'menu', time: 0, mode: 'match', diff: 1, endsTotal: 4,
   stones: [], end: 1, thrown: [0, 0], hammer: 1, turn: 0,
@@ -107,8 +102,9 @@ function deliver(team, angle, power, spin) {
 function finishShot() {
   const s = G.active, info = G.shotInfo;
   A.setRumble(0);
-  // Hog-line violation: never fully crossed and hit nothing.
-  if (s && !s.removed && !info.hitSomething && s.x + STONE_R < HOG_LINE_X) {
+  // Hog-line violation: the stone must cross fully (back edge past the
+  // line) or, if it hit nothing, it is removed.
+  if (s && !s.removed && !info.hitSomething && s.x - STONE_R <= HOG_LINE_X) {
     s.removed = true;
     say('HOG LINE! Stone removed.', 2.6); A.sadTrombone();
     comment('Oh no — it never crossed the hog line.');
@@ -118,8 +114,7 @@ function finishShot() {
   if (G.mode === 'match' && totalThrown <= 5 && G.snapshot) {
     const violated = G.snapshot.some(old => {
       if (old.team === info.team || old.removed) return false;
-      const inFGZ = old.x > HOG_LINE_X && old.x < -HOUSE_R && Math.abs(old.y) < HOUSE_R;
-      if (!inFGZ) return false;
+      if (!inFreeGuardZone(old)) return false;
       const now = G.stones.find(n => n.id === old.id);
       return !now || now.removed;
     });
@@ -189,59 +184,9 @@ function finishEnd() {
   G.aiTimer = 3.4;
 }
 
-// ---------- AI skip: plan by simulation, judge by position value ----------
-function positionValue(stones, team) {
-  const sc = scoreEnd(stones);
-  let v = 0;
-  if (sc.team === team) v += 2.2 + sc.points * 1.5;
-  else if (sc.team === 1 - team) v -= 2.2 + sc.points * 1.5;
-  for (const s of stones) {
-    if (s.removed) continue;
-    const d = Math.hypot(s.x, s.y);
-    const mine = s.team === team ? 1 : -1;
-    if (d <= HOUSE_R + STONE_R) v += mine * (1.1 - d * 0.45);
-    else if (s.x > HOG_LINE_X && s.x < -HOUSE_R && Math.abs(s.y) < 1.0) v += mine * 0.42; // guard
-  }
-  return v;
-}
-
+// ---------- AI skip: planning lives in ai.js (pure, Node-tested) ----------
 function planAI() {
-  const diff = DIFFS[G.diff], team = 1;
-  const base = drawWeight(0);
-  const cands = [];
-  const add = (angle, power, spin, kind) => cands.push({ angle, power, spin, kind });
-  // Draws to button / top four / back four, both turns.
-  for (const tx of [-0.9, -0.4, 0, 0.45, 0.95]) for (const ty of [-0.7, 0, 0.7])
-    for (const spin of [1, -1]) add(Math.atan2(ty - spin * 0.55, tx - HACK_X), drawWeight(tx) * 1.0, spin, 'draw');
-  // Guards.
-  for (const gx of [-3.4, -2.7]) for (const gy of [-0.5, 0, 0.5])
-    add(Math.atan2(gy - 0.3, gx - HACK_X), drawWeight(gx), 1, 'guard');
-  // Takeouts / raises on every opposing stone in or near the house.
-  for (const s of G.stones) {
-    if (s.removed || s.team === team) continue;
-    if (Math.hypot(s.x, s.y) > HOUSE_R + 0.9) continue;
-    const ang = Math.atan2(s.y, s.x - HACK_X);
-    for (const w of [1.28, 1.45, 1.65]) for (const off of [-0.006, 0, 0.006])
-      add(ang + off, base * w, off === 0 ? 0.4 : 1, 'takeout');
-  }
-  let best = null, bestV = -1e9;
-  // Fisher–Yates (a random sort comparator is biased), then judge only as
-  // many candidates as this difficulty allows — Rookie really is shallower.
-  for (let i = cands.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [cands[i], cands[j]] = [cands[j], cands[i]];
-  }
-  const shuffled = cands.slice(0, diff.cands);
-  for (const c of shuffled) {
-    const sim = simulateShot(G.stones, { team, angle: c.angle, power: c.power, spin: c.spin });
-    let v = positionValue(sim.stones, team);
-    if (c.kind === 'takeout') v += 0.15;
-    if (v > bestV) { bestV = v; best = c; }
-  }
-  const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
-  best.angle += gauss() * diff.aimErr;
-  best.power += gauss() * diff.powErr;
-  return best;
+  return planAIShot(G.stones, DIFFS[G.diff], G.thrown[0] + G.thrown[1]);
 }
 
 function maybeAI() {
@@ -273,7 +218,7 @@ function text(str, x, y, size, color, align, weight) {
   ctx.fillStyle = color; ctx.fillText(str, x, y);
 }
 
-function drawArena() {
+function drawArena(hidePanelBanners = false) {
   const v = VENUES[G.venue];
   const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, v.bg1); g.addColorStop(0.55, v.bg2); g.addColorStop(1, v.bg1);
@@ -290,9 +235,12 @@ function drawArena() {
     ctx.fillStyle = 'rgba(255,220,190,0.9)';
     ctx.beginPath(); ctx.arc(c.x, c.y - 6 + bob, 3.1, 0, 6.29); ctx.fill();
   }
-  // Banners.
+  // Banners. The two middle ones sit behind the cover/final panels and
+  // showed through them as ghost text, so they are skipped then; the side
+  // banners stay as framing.
   const banners = ['★ HOSHIZORA ★', 'CURLING', 'BONSPIEL', '★ SWEEP! ★'];
   banners.forEach((b, i) => {
+    if (hidePanelBanners && (i === 1 || i === 2)) return;
     const x = 150 + i * 300;
     ctx.fillStyle = i % 2 ? '#ff4d7e' : '#19c2b8';
     rr(x - 105, 158, 210, 34, 8); ctx.fill();
@@ -364,6 +312,9 @@ function drawStone(s) {
   g.addColorStop(0, '#f2f5f9'); g.addColorStop(0.55, '#aeb9c6'); g.addColorStop(1, '#5d6b7d');
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.29); ctx.fill();
   ctx.strokeStyle = '#39465a'; ctx.lineWidth = 2; ctx.stroke();
+  // Team-colour ring so ownership reads at a glance, even small on screen.
+  ctx.strokeStyle = team.color; ctx.lineWidth = r * 0.24;
+  ctx.beginPath(); ctx.arc(x, y, r * 0.86, 0, 6.29); ctx.stroke();
   ctx.fillStyle = '#8494a8'; ctx.beginPath(); ctx.arc(x, y, r * 0.62, 0, 6.29); ctx.fill();
   // Handle in team colour, rotating with the stone's spin.
   ctx.save(); ctx.translate(x, y); ctx.rotate(s.angle);
@@ -420,10 +371,16 @@ function drawCurler(x, y, team, scale, sweep, flip, label) {
 }
 
 function drawBrushTrail() {
+  // Swept-ice streaks: ice-blue with a bright core, so they read on white
+  // ice (plain white ellipses were invisible).
   for (const p of G.brushTrail) {
-    ctx.globalAlpha = Math.max(0, p.life) * 0.5;
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.ellipse(p.x, p.y, 26, 9, p.a, 0, 6.29); ctx.fill();
+    const a = Math.max(0, Math.min(1, p.life));
+    ctx.globalAlpha = a * 0.38;
+    ctx.fillStyle = '#4aa3e0';
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, 24, 7, p.a, 0, 6.29); ctx.fill();
+    ctx.globalAlpha = a * 0.55;
+    ctx.fillStyle = '#dff2ff';
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, 16, 3.5, p.a, 0, 6.29); ctx.fill();
   }
   ctx.globalAlpha = 1;
 }
@@ -443,7 +400,7 @@ function drawAimPreview() {
   const d = Math.hypot(sim.stone.x, sim.stone.y);
   // A stone that stops short of the hog line (and hits nothing) is removed,
   // so warn about that instead of calling it a guard.
-  const shortOfHog = !sim.stone.removed && sim.stone.x + STONE_R < HOG_LINE_X;
+  const shortOfHog = !sim.stone.removed && sim.stone.x - STONE_R <= HOG_LINE_X;
   text(sim.stone.removed ? 'THROUGH THE HOUSE!' :
        shortOfHog ? '⚠ SHORT OF HOG LINE — removed!' :
        d < 0.3 ? '🎯 BUTTON WEIGHT' :
@@ -464,11 +421,16 @@ function drawSweepers() {
   const bx = sx(s.x + ux * ahead), by = sy(s.y + uy * ahead);
   drawCurler(bx + 34, by - 66, team, 0.92, sweepingNow, false, '');
   drawCurler(bx + 34, by + 66, team, 0.92, sweepingNow, false, '');
+  // Callout pill above the sweepers, clamped below the message banner
+  // (which ends at y=260) so the two never collide.
+  const callY = Math.max(288, by - 142);
   if (sweepingNow) {
-    text('SWEEP! SWEEP!', bx, by - 142, 24, '#ffd166');
+    ctx.fillStyle = 'rgba(10,16,40,0.82)'; rr(bx - 118, callY - 19, 236, 38, 19); ctx.fill();
+    text('SWEEP! SWEEP!', bx, callY + 1, 24, '#ffd166');
     if (Math.random() < 0.7) G.brushTrail.push({ x: bx + (Math.random() * 30 - 15), y: by + (Math.random() * 44 - 22), a: Math.atan2(uy, ux), life: 0.85 });
   } else if (team === 0 && sp > 0.4) {
-    text('HOLD mouse / SPACE to sweep!', bx, by - 128, 19, '#ffffff');
+    ctx.fillStyle = 'rgba(10,16,40,0.82)'; rr(bx - 168, callY - 17, 336, 34, 17); ctx.fill();
+    text('HOLD mouse / SPACE to sweep!', bx, callY + 1, 19, '#ffffff');
   }
 }
 
@@ -547,7 +509,7 @@ function drawHUD() {
 }
 
 function drawMenu() {
-  drawArena(); drawSheet();
+  drawArena(true); drawSheet();
   // Exhibition stones in the house for the cover look.
   const demo = [
     { team: 0, x: -0.18, y: 0.22, angle: 0.7 }, { team: 1, x: 0.42, y: -0.5, angle: 2.1 },
@@ -602,7 +564,7 @@ function render() {
   ctx.save();
   if (G.shake > 0.01) ctx.translate((Math.random() - 0.5) * G.shake * 14, (Math.random() - 0.5) * G.shake * 10);
   if (G.state === 'menu') { drawMenu(); ctx.restore(); drawParticles(); return; }
-  drawArena(); drawSheet(); drawBrushTrail();
+  drawArena(G.state === 'matchEnd'); drawSheet(); drawBrushTrail();
   drawAimPreview();
   // Skips at the house end calling the shot.
   drawCurler(1062, OY - 104, 0, 0.85, false, true, '');
@@ -662,12 +624,10 @@ function update(dt) {
 
   if (G.state === 'sliding') {
     const info = G.shotInfo; info.t += dt;
-    // AI sweeping: work the ice while the stone is still travelling toward
-    // the house, ease off once it is close or nearly stopped. (No per-frame
-    // simulation here — that cost a full shot sim every frame for nothing,
-    // and a random per-frame toggle made the friction flicker.)
+    // AI sweeping: aiSweepingFor is the exact rule planAIShot simulated
+    // with, so the delivered stone runs the weight the plan judged.
     if (G.active && G.active.team === 1) {
-      G.aiSweeping = speed(G.active) > 0.6 && G.active.x < -2;
+      G.aiSweeping = aiSweepingFor(G.active);
     }
     const sweeping = G.active && G.active.team === 0 ? G.sweeping : G.aiSweeping;
     if (sweeping) { info.sweptTime += dt; if (Math.random() < dt * 7) A.swish(); }
@@ -764,7 +724,7 @@ function stageShot(name) {
     G.stones.push(s); G.active = s; G.sweeping = true;
     G.shotInfo = { team: 0, hitSomething: false, t: 3, sweptTime: 2 };
     G.state = 'sliding';
-    for (let i = 0; i < 26; i++) G.brushTrail.push({ x: sx(-4.6 + i * 0.14), y: sy(0.35) + (i % 3 - 1) * 16, a: 0, life: 0.9 - i * 0.02 });
+    for (let i = 0; i < 26; i++) G.brushTrail.push({ x: sx(-3.85 - i * 0.14), y: sy(0.35) + (i % 3 - 1) * 16, a: 0, life: 0.95 - i * 0.03 });
     say('LAST ROCK — sweep it home!', 99);
     comment('Yuna\'s draw is curling toward the button — SWEEP!');
   } else if (name === 'house') {

@@ -29,7 +29,9 @@ node serve.ts
 ```
 
 Logic tests: `node test/physics.test.mjs` (draw weight, curl, sweeping,
-takeout, scoring, guard weight, a full 16-stone end).
+takeout, scoring, guard weight, a full 16-stone end, back-line and
+free-guard-zone geometry, and AI regression: planned and executed sweeping
+match, so AI draws land in an empty house and never remove a free guard).
 
 ---
 

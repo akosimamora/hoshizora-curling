@@ -1,7 +1,9 @@
 // Node logic tests for Hoshizora Curling physics + scoring.
 // Run: node test/physics.test.mjs
-import { makeStone, simulateShot, drawWeight, scoreEnd, HACK_X, HOUSE_R }
+import { makeStone, simulateShot, drawWeight, scoreEnd, HACK_X, HOUSE_R, STONE_R,
+         inFreeGuardZone }
   from '../game/src/physics.js';
+import { DIFFS, planAIShot, aiSweepPlan, sweptDrawWeight } from '../game/src/ai.js';
 
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
@@ -70,6 +72,65 @@ function check(name, cond, extra) {
 }
 // 8. Hack position sanity.
 check('hack behind hog line', HACK_X < -6.4);
+
+// 9. Back line: removed only once completely past it (centre x > 1.975).
+{
+  const stays = simulateShot([], { team: 0, angle: 0, power: drawWeight(1.95), spin: 0 });
+  check('stone stopping at x=1.95 stays (not fully past back line)',
+        !stays.stone.removed && stays.stone.x > 1.83, stays.stone.x);
+  const gone = simulateShot([], { team: 0, angle: 0, power: drawWeight(2.1), spin: 0 });
+  check('stone crossing fully past back line is removed', gone.stone.removed, gone.stone.x);
+}
+
+// 10. Free-guard zone geometry: hog line to tee line, outside the house,
+// full sheet width (corner guards and guards beside the house count).
+{
+  const fgz = (x, y) => inFreeGuardZone(makeStone(0, x, y));
+  check('centre guard in FGZ', fgz(-2.7, 0));
+  check('corner guard in FGZ', fgz(-2.7, 2.0) && fgz(-2.7, -2.0));
+  check('guard beside house, before tee line, in FGZ', fgz(-0.5, 2.0));
+  check('house stone not in FGZ', !fgz(-1.0, 0) && !fgz(-1.9, 0));
+  check('past tee line not in FGZ', !fgz(0.5, 2.0));
+  check('before hog line not in FGZ', !fgz(-7, 0));
+}
+
+// 11. Swept draw weight: under the AI sweeping rule it stops at the tee.
+{
+  const sim = simulateShot([], { team: 1, angle: 0, power: sweptDrawWeight(0), spin: 0 },
+                           aiSweepPlan);
+  check('swept draw weight stops at tee', Math.abs(sim.stone.x) < 0.1, sim.stone.x);
+}
+
+// 12. REGRESSION (audit 29 Dec): AI plan and execution sweep identically, so
+// an AI draw into an empty house lands in the house instead of being swept
+// through it (was 0/300 in-house, 300/300 removed, at every difficulty).
+for (const diff of DIFFS) {
+  let inHouse = 0; const n = 120;
+  for (let i = 0; i < n; i++) {
+    const p = planAIShot([], diff, 0);
+    const sim = simulateShot([], { team: 1, angle: p.angle, power: p.power, spin: p.spin },
+                             aiSweepPlan);
+    if (!sim.stone.removed &&
+        Math.hypot(sim.stone.x, sim.stone.y) <= HOUSE_R + STONE_R) inHouse++;
+  }
+  check(`AI ${diff.name} draw lands in empty house (${inHouse}/${n})`, inHouse >= n * 0.9);
+}
+
+// 13. REGRESSION (audit 29 Dec): against a centre guard inside the five-rock
+// window the AI draws around it instead of sweeping a takeout through it
+// (was 198/300 Club and ~270/300 Champion guards removed = FGZ fouls).
+for (const diff of DIFFS) {
+  let guardRemoved = 0; const n = 120;
+  for (let i = 0; i < n; i++) {
+    const guard = makeStone(0, -2.7, 0); guard.id = 1;
+    const p = planAIShot([guard], diff, 1);
+    const sim = simulateShot([guard],
+      { team: 1, angle: p.angle, power: p.power, spin: p.spin }, aiSweepPlan);
+    if (sim.stones.find(s => s.team === 0).removed) guardRemoved++;
+  }
+  check(`AI ${diff.name} does not remove FGZ guard (${guardRemoved}/${n} removed)`,
+        guardRemoved === 0);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

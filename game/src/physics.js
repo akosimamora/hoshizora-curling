@@ -59,8 +59,9 @@ export function stepStones(stones, dt, sweeping, sweepTarget) {
       s.x += s.vx * h;
       s.y += s.vy * h;
       s.angle += s.spin * h * 1.4;
-      // Out of play: past the back line, or off the side of the sheet.
-      if (s.x - STONE_R > BACK_LINE_X + 0.6 || Math.abs(s.y) > SHEET_HALF_W + STONE_R) {
+      // Out of play: completely past the back line (back edge beyond it,
+      // centre x > 1.975), or completely off the side of the sheet.
+      if (s.x - STONE_R > BACK_LINE_X || Math.abs(s.y) > SHEET_HALF_W + STONE_R) {
         s.removed = true; s.moving = false; s.vx = 0; s.vy = 0;
         events.push({ type: 'out', stone: s });
       }
@@ -148,6 +149,14 @@ export function scoreEnd(stones) {
     points++;
   }
   return { team: winner, points, ranked: live };
+}
+
+// Free-guard zone: between the hog line and the tee line, outside the house,
+// across the full width of the sheet. A stone touching the house is in the
+// house, not a guard; a stone past the tee line is not protected either.
+export function inFreeGuardZone(s) {
+  return s.x > HOG_LINE_X && s.x < TEE.x &&
+         Math.hypot(s.x - TEE.x, s.y - TEE.y) > HOUSE_R + STONE_R;
 }
 
 export function shotStone(stones) {
